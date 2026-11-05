@@ -4,6 +4,7 @@ import dio.budgeting.domain.Category;
 import dio.budgeting.domain.Transaction;
 import dio.budgeting.domain.TransactionId;
 import jakarta.persistence.Entity;
+import jakarta.persistence.Column;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
@@ -20,10 +21,13 @@ import java.util.UUID;
 public class TransactionEntity {
     @Id
     private UUID id;
+    @Column(nullable = false, length = 255)
     private String description;
+    @Column(nullable = false)
     private long amount;
 
     @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
     private Category category;
 
     public static TransactionEntity from(Transaction transaction) {

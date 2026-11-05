@@ -34,8 +34,31 @@ dependencies {
 
     implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
     runtimeOnly 'com.mysql:mysql-connector-j'
+    runtimeOnly 'com.h2database:h2'
 }
 
 tasks.named('test') {
     useJUnitPlatform()
+    exclude '**/*IT.class'
+    systemProperty 'spring.profiles.active', 'test'
+}
+
+// Os exemplos originais que chamam o provedor so rodam quando solicitados.
+tasks.register('integrationTest', Test) {
+    description = 'Executa os exemplos originais com chamadas reais a OpenAI.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    include '**/*IT.class'
+    systemProperty 'spring.profiles.active', 'test'
+    doFirst {
+        if (!System.getenv('OPENAI_API_KEY')) {
+            throw new GradleException('Configure OPENAI_API_KEY para executar os testes reais.')
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
 }
