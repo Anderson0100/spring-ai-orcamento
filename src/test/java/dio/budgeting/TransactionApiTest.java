@@ -5,6 +5,7 @@ import dio.budgeting.application.input.PersistTransactionInput;
 import dio.budgeting.domain.Category;
 import dio.budgeting.infrastructure.persistence.repository.TransactionEntityRepository;
 import dio.budgeting.support.OpenAiStub;
+import dio.budgeting.infrastructure.http.ApiAccessFilter;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -40,13 +41,18 @@ class TransactionApiTest {
     @Autowired WebApplicationContext context;
     @Autowired TransactionEntityRepository repository;
     @Autowired PersistTransactionUseCase persist;
+    @Autowired ApiAccessFilter accessFilter;
+    private static final String TEST_TOKEN = "ci-offline-token-not-for-deployment-123456";
     private MockMvc mvc;
+    private MockMvc anonymousMvc;
 
     @BeforeEach
     void prepare() {
         repository.deleteAll();
         PROVIDER.reset();
-        mvc = MockMvcBuilders.webAppContextSetup(context).build();
+        anonymousMvc = MockMvcBuilders.webAppContextSetup(context).addFilters(accessFilter).build();
+        mvc = MockMvcBuilders.webAppContextSetup(context).addFilters(accessFilter)
+                .defaultRequest(get("/").header("X-API-Token", TEST_TOKEN)).build();
     }
 
     @AfterEach
@@ -56,6 +62,37 @@ class TransactionApiTest {
 
     @AfterAll
     static void stopProvider() { PROVIDER.close(); }
+
+    @Test
+    void anonymousReadIsRejected() throws Exception {
+        anonymousMvc.perform(get("/transactions/GROCERIES")).andExpect(status().isUnauthorized());
+        assertThat(PROVIDER.chatRequests()).isEmpty();
+    }
+
+    @Test
+    void anonymousWriteIsRejectedBeforePersistence() throws Exception {
+        anonymousMvc.perform(post("/transactions").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"description\":\"Mercado\",\"amount\":4990,\"category\":\"GROCERIES\"}"))
+                .andExpect(status().isUnauthorized());
+        assertThat(repository.count()).isZero();
+    }
+
+    @Test
+    void invalidTokenIsRejectedBeforeAudioProvider() throws Exception {
+        anonymousMvc.perform(multipart("/transactions/ai")
+                .file(new MockMultipartFile("file", "fictional.mp3", "audio/mpeg", new byte[]{1, 2}))
+                .header("X-API-Token", "invalid"))
+                .andExpect(status().isUnauthorized());
+        assertThat(PROVIDER.transcriptionCalls()).isZero();
+    }
+
+    @Test
+    void incorrectAudioContentTypeDoesNotCallProvider() throws Exception {
+        mvc.perform(multipart("/transactions/ai")
+                .file(new MockMultipartFile("file", "demo.txt", "text/plain", new byte[]{1, 2})))
+                .andExpect(status().isBadRequest());
+        assertThat(PROVIDER.transcriptionCalls()).isZero();
+    }
 
     @Test
     void createsAndReadsTransactionInIntegerCents() throws Exception {
@@ -162,10 +199,8 @@ class TransactionApiTest {
     }
 
     private org.springframework.test.web.servlet.ResultActions sendAudio() throws Exception {
-        try (var audio = getClass().getResourceAsStream("/audio/recording-1.m4a")) {
-            assertThat(audio).isNotNull();
-            return mvc.perform(multipart("/transactions/ai")
-                    .file(new MockMultipartFile("file", "comando.m4a", "audio/mp4", audio)));
-        }
+        // O provedor simulado não precisa de áudio real nem de gravações pessoais.
+        return mvc.perform(multipart("/transactions/ai")
+                .file(new MockMultipartFile("file", "comando.m4a", "audio/mp4", new byte[]{1, 2, 3})));
     }
 }
