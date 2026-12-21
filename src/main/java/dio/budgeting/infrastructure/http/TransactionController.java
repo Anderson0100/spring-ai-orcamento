@@ -15,6 +15,9 @@ import org.springframework.core.io.Resource;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.Set;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -29,13 +32,20 @@ public class TransactionController {
     private final TranscriptionModel transcriptionModel;
     private final ChatClient chatClient;
     private final TextToSpeechModel textToSpeechModel;
+    private final boolean aiEnabled;
+    private final boolean providerConfigured;
+    private static final Set<String> AUDIO_TYPES = Set.of("audio/mpeg", "audio/mp4",
+            "audio/wav", "audio/x-wav", "audio/webm", "audio/ogg", "audio/flac",
+            "audio/m4a", "audio/x-m4a");
 
     public TransactionController(PersistTransactionUseCase persistTransactionUseCase,
                                  ListTransactionsByCategoryUseCase listTransactionsByCategoryUseCase,
                                  TranscriptionModel transcriptionModel,
                                  @Value("classpath:prompts/system-message.st") Resource systemPrompt,
                                  ChatClient.Builder chatClientBuilder,
-                                 TextToSpeechModel textToSpeechModel) throws IOException {
+                                 TextToSpeechModel textToSpeechModel,
+                                 @Value("${budgeting.ai.enabled:false}") boolean aiEnabled,
+                                 @Value("${spring.ai.openai.api-key:}") String providerKey) throws IOException {
         this.persistTransactionUseCase = persistTransactionUseCase;
         this.listTransactionsByCategoryUseCase = listTransactionsByCategoryUseCase;
         this.transcriptionModel = transcriptionModel;
@@ -44,6 +54,9 @@ public class TransactionController {
                 .defaultTools(persistTransactionUseCase, listTransactionsByCategoryUseCase)
                 .build();
         this.textToSpeechModel = textToSpeechModel;
+        this.aiEnabled = aiEnabled;
+        this.providerConfigured = providerKey != null && !providerKey.isBlank()
+                && !providerKey.equals("local-disabled-placeholder");
     }
 
     @PostMapping
@@ -60,8 +73,16 @@ public class TransactionController {
 
     @PostMapping(value = "/ai", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = "audio/mpeg")
     ResponseEntity<Resource> transcribe(@RequestParam("file") MultipartFile file) {
+        if (!aiEnabled || !providerConfigured) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Integração de IA desabilitada ou não configurada.");
+        }
         if (file.isEmpty()) {
             throw new InvalidTransactionException("O arquivo de áudio não pode estar vazio.");
+        }
+        String contentType = file.getContentType();
+        if (contentType == null || !AUDIO_TYPES.contains(contentType.toLowerCase(java.util.Locale.ROOT))) {
+            throw new InvalidTransactionException("Envie um arquivo com tipo de conteúdo de áudio suportado.");
         }
         var userMessage = transcriptionModel.transcribe(file.getResource());
         var result = chatClient.prompt().user(userMessage).call().content();

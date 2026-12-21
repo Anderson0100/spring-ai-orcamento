@@ -6,6 +6,24 @@ Esta versão parte do módulo [05-spring-ai da trilha oficial](https://github.co
 
 **Melhoria principal: validar os dados antes de persistir uma transação, tanto pela API REST quanto pelo Tool Calling.** A entrega inclui testes locais e instruções detalhadas para estudar o fluxo.
 
+## Segurança e escopo
+
+Laboratório de **um usuário**, com dados exclusivamente fictícios. O servidor escuta em
+`127.0.0.1`. Configure um segredo aleatório de pelo menos 32 caracteres na variável
+`BUDGETING_API_TOKEN`; cada requisição deve enviá-lo no cabeçalho `X-API-Token`.
+Sem configuração, a API permanece fechada (503); credencial inválida resulta em 401.
+A configuração não substitui autenticação individual, autorização por recurso, isolamento
+de dados, TLS ou limites de consumo necessários em produção.
+
+A integração de voz/IA fica desativada por padrão e precisa de opt-in explícito
+(`BUDGETING_AI_ENABLED=true`) além da chave OpenAI válida. O teste padrão usa apenas
+H2 e um provedor HTTP simulado. A validação de tipo de conteúdo do áudio é uma
+barreira preliminar; não verifica o conteúdo binário nem seu formato real.
+O Compose exige senhas novas no ambiente e publica o banco apenas no loopback.
+Se segredos de desenvolvimento antigos foram reutilizados, rotacione-os.
+
+[Executar verificações no CI](https://github.com/Anderson0100/spring-ai-orcamento/actions).
+
 ## 1. O que a aplicação faz
 
 | Método e endereço | Entrada | Resultado |
@@ -147,11 +165,14 @@ Esse ajuste foi necessário no ambiente Windows usado nesta entrega. A proprieda
 
 Configure uma chave da API OpenAI no ambiente do terminal. A aplicação lê `OPENAI_API_KEY`. A chave deve ficar fora do código e do repositório, conforme a [documentação oficial de autenticação](https://developers.openai.com/api/reference/overview).
 
-Este exemplo solicita a chave sem exibi-la durante a digitação:
+Este exemplo solicita a chave sem exibi-la durante a digitação. Escolha uma senha aleatória distinta, de pelo menos 32 caracteres, para a API local. Habilite a integração de IA apenas se desejar consumir a API externa; chamadas reais podem gerar custo.
 
 ```powershell
 $apiKeyInput = Read-Host 'Chave da API OpenAI' -AsSecureString
 $env:OPENAI_API_KEY = [System.Net.NetworkCredential]::new('', $apiKeyInput).Password
+$tokenInput = Read-Host 'Token privado da API local' -AsSecureString
+$env:BUDGETING_API_TOKEN = [System.Net.NetworkCredential]::new('', $tokenInput).Password
+$env:BUDGETING_AI_ENABLED = 'true'
 .\gradlew.bat bootRun --args="--spring.profiles.active=local"
 ```
 
@@ -168,17 +189,25 @@ java -jar build/libs/budgeting-0.0.1-SNAPSHOT.jar --spring.profiles.active=local
 
 ### Alternativa com MySQL
 
-Com Docker em execução e a chave configurada:
+Com Docker em execução, o token da API e as variáveis `MYSQL_ROOT_PASSWORD` e `MYSQL_PASSWORD` configuradas com senhas aleatórias próprias:
 
 ```powershell
 .\gradlew.bat bootRun
 ```
 
-Sem o perfil `local`, o suporte Docker Compose do Spring Boot usa `compose.yml` para iniciar o MySQL e configurar a conexão. O arquivo mantém a porta `3307`, a imagem e as credenciais de desenvolvimento do laboratório. O volume `transaction_data` conserva os dados. Esse banco é separado do H2 local.
+Sem o perfil `local`, o suporte Docker Compose do Spring Boot usa `compose.yml` para iniciar o MySQL e configurar a conexão. O arquivo mantém a porta local `127.0.0.1:3307` e exige credenciais novas fornecidas pelo ambiente. O volume `transaction_data` conserva os dados. Esse banco é separado do H2 local.
 
 ## 7. Testar manualmente
 
-Deixe a aplicação aberta e use outro terminal na raiz do projeto. Os exemplos usam `curl.exe` para evitar a ambiguidade do comando `curl` em algumas versões do PowerShell.
+Deixe a aplicação aberta e use outro terminal na raiz do projeto. Carregue o mesmo
+token local de forma privada:
+
+```powershell
+$tokenInput = Read-Host 'Token privado da API local' -AsSecureString
+$env:BUDGETING_API_TOKEN = [System.Net.NetworkCredential]::new('', $tokenInput).Password
+```
+
+ Os exemplos usam `curl.exe` para evitar a ambiguidade do comando `curl` em algumas versões do PowerShell.
 
 ### Criar uma transação
 
@@ -195,7 +224,7 @@ O arquivo `examples/transacao-valida.json` contém:
 Envie:
 
 ```powershell
-curl.exe -i -X POST http://localhost:8080/transactions -H "Content-Type: application/json" --data-binary "@examples/transacao-valida.json"
+curl.exe -i -X POST http://localhost:8080/transactions -H "X-API-Token: $env:BUDGETING_API_TOKEN" -H "Content-Type: application/json" --data-binary "@examples/transacao-valida.json"
 ```
 
 O resultado esperado é HTTP 201 e um objeto com `id`, `category`, `description` e `amount`. O identificador varia a cada criação.
@@ -205,7 +234,7 @@ O resultado esperado é HTTP 201 e um objeto com `id`, `category`, `description`
 ### Consultar uma categoria
 
 ```powershell
-curl.exe -i http://localhost:8080/transactions/GROCERIES
+curl.exe -i -H "X-API-Token: $env:BUDGETING_API_TOKEN" http://localhost:8080/transactions/GROCERIES
 ```
 
 A API devolve HTTP 200 e uma lista. Se não houver registros da categoria, a lista será `[]`. O endpoint não garante uma ordenação específica.
@@ -215,7 +244,7 @@ A API devolve HTTP 200 e uma lista. Se não houver registros da categoria, a lis
 `examples/transacao-invalida.json` contém uma transação com valor zero:
 
 ```powershell
-curl.exe -i -X POST http://localhost:8080/transactions -H "Content-Type: application/json" --data-binary "@examples/transacao-invalida.json"
+curl.exe -i -X POST http://localhost:8080/transactions -H "X-API-Token: $env:BUDGETING_API_TOKEN" -H "Content-Type: application/json" --data-binary "@examples/transacao-invalida.json"
 ```
 
 O resultado esperado é HTTP 400 com a mensagem sobre o valor positivo. Consulte a categoria novamente: a tentativa inválida não deve acrescentar um registro.
@@ -225,7 +254,7 @@ O resultado esperado é HTTP 400 com a mensagem sobre o valor positivo. Consulte
 Grave um comando curto, como “Gastei 49 reais e 90 centavos no mercado”, e substitua o caminho abaixo pelo seu arquivo:
 
 ```powershell
-curl.exe --fail-with-body -X POST http://localhost:8080/transactions/ai -F "file=@C:\audios\comando.m4a" --output resposta.mp3
+curl.exe --fail-with-body -X POST http://localhost:8080/transactions/ai -H "X-API-Token: $env:BUDGETING_API_TOKEN" -F "file=@C:\audios\comando.m4a;type=audio/mp4" --output resposta.mp3
 ```
 
 Se o comando terminar com sucesso, abra `resposta.mp3` em um reprodutor. Depois, consulte `/transactions/GROCERIES` para conferir o registro. Em caso de erro HTTP, examine a mensagem devolvida antes de tentar abrir o arquivo como áudio.
